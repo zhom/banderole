@@ -207,14 +207,20 @@ jobs:
       - name: Build the packages
         run: node npm/build.mjs "${TAG#v}" artifacts packages
 
-      # banderole-cli goes last, because it depends on the others.
+      # npm shows a new version some minutes after the upload. banderole-cli goes last, when the
+      # platform packages are visible, so that nobody installs it without an executable.
       - name: Publish
+        timeout-minutes: 30
         run: |
-          for package in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64 banderole-cli; do
-            name=$(jq -r .name "packages/$package/package.json")
-            if npm view "$name@${TAG#v}" version >/dev/null 2>&1; then
-              echo "$name is published"
-              continue
-            fi
-            npm publish "./packages/$package" --access public
+          version=${TAG#v}
+          visible() { npm view "$1@$version" version --prefer-online >/dev/null 2>&1; }
+          publish() {
+            name=$(jq -r .name "packages/$1/package.json")
+            visible "$name" || npm publish "./packages/$1" --access public
+          }
+          platforms="darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64"
+          for platform in $platforms; do publish "$platform"; done
+          for platform in $platforms; do
+            until visible "@zhom/banderole-$platform"; do sleep 10; done
           done
+          publish banderole-cli
