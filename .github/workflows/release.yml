@@ -4,8 +4,15 @@ on:
   push:
     tags:
       - 'v*'
+  # Releases a tag again with the workflow of the main branch, after a problem in CI.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing tag, for example v0.2.3
+        required: true
 
 env:
+  TAG: ${{ inputs.tag || github.ref_name }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
@@ -19,12 +26,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
 
       - name: Compare the tag with Cargo.toml
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Cargo.toml has $version, the tag is $GITHUB_REF_NAME"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Cargo.toml has $version, the tag is $TAG"
             exit 1
           fi
 
@@ -46,7 +55,7 @@ jobs:
           - os: macos-15-intel
             target: x86_64-apple-darwin
             name: macOS x64 (Intel)
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             name: macOS ARM64 (Apple Silicon)
           - os: windows-latest
@@ -59,6 +68,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
@@ -131,6 +142,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: artifacts/**/*
+          tag_name: ${{ env.TAG }}
           fail_on_unmatched_files: true
           generate_release_notes: true
 
@@ -145,6 +157,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
