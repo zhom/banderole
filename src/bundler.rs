@@ -105,7 +105,7 @@ pub async fn bundle_project(
 
     let emoji_prepare = Emoji("🔧", "");
     let emoji_bundle = Emoji("📦", "");
-    let emoji_build = Emoji("⚙️ ", "");
+    let emoji_write = Emoji("⚙️ ", "");
     let emoji_done = Emoji("✨ ", "");
     let started = Instant::now();
 
@@ -208,21 +208,11 @@ pub async fn bundle_project(
 
     // Stage 3: Create executable
     println!(
-        "{} {} Building native binary...",
+        "{} {} Writing executable...",
         style("[3/3]").bold().dim(),
-        emoji_build
+        emoji_write
     );
-    let pb_build = multi.add(ProgressBar::new(0));
-    // Do not show a determinate bar yet; use a spinner until total is known
-    pb_build.set_style(spinner_style.clone());
-
-    executable::create_self_extracting_executable_with_progress(
-        &output_path,
-        zip_data,
-        &app_name,
-        Some(&pb_build),
-    )?;
-    pb_build.finish_and_clear();
+    executable::create(&output_path, &zip_data)?;
 
     println!(
         "{} Done in {}",
@@ -1469,10 +1459,6 @@ fn resolve_output_path(
 
     Ok(output_path)
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-// Self-extracting executable generation using a more reliable approach
-// ────────────────────────────────────────────────────────────────────────────
 
 // ────────────────────────────────────────────────────────────────────────────
 // Utility helpers

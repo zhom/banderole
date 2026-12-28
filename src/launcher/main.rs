@@ -1,18 +1,21 @@
+//! The program at the start of each bundle. It extracts the payload that the bundler put behind
+//! it to a cache directory, one time for each bundle, and starts Node.js there.
+
+mod payload;
+mod slot;
+
 use anyhow::{Context, Result};
 use directories::BaseDirs;
 use fs4::FileExt;
+use payload::Payload;
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
-use std::collections::BTreeSet;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zip::ZipArchive;
-
-// These will be replaced during the build process with actual embedded data
-// The build script will generate a data.rs file with the actual data
-include!(concat!(env!("OUT_DIR"), "/data.rs"));
 
 /// Name of the marker file written after a successful extraction. Its contents are the
 /// resolved main script path, so the warm path never has to parse package.json.
@@ -37,8 +40,12 @@ fn main() -> Result<()> {
     // a filename in an arbitrary encoding. `env::args()` panics on those.
     let args: Vec<std::ffi::OsString> = env::args_os().collect();
 
+    let payload = Payload::attached().context(
+        "This launcher has no application. `banderole bundle` makes an executable from it.",
+    )?;
+
     let cache_dir = get_cache_dir_fast().context("Failed to determine cache directory")?;
-    let app_dir = cache_dir.join(BUILD_ID);
+    let app_dir = cache_dir.join(&payload.build_id);
 
     // Warm path: a single read of the ready marker gives us everything we need. If anything
     // about the cache is stale or damaged, `run_app` returns and we fall through to a full
@@ -52,7 +59,7 @@ fn main() -> Result<()> {
 
     // Cold path: extract under an exclusive lock so concurrent launches cooperate.
     fs::create_dir_all(&cache_dir).context("Failed to create cache directory")?;
-    let lock_file_path = cache_dir.join(format!("{BUILD_ID}.lock"));
+    let lock_file_path = cache_dir.join(format!("{}.lock", payload.build_id));
     let lock_file = fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -80,7 +87,7 @@ fn main() -> Result<()> {
         }
     }
 
-    extract_application(&app_dir)
+    extract_application(&payload, &app_dir)
         .with_context(|| format!("Failed to extract application to {}", app_dir.display()))?;
 
     let main_script = find_main_script(&app_dir.join("app"))?;
@@ -90,8 +97,7 @@ fn main() -> Result<()> {
     fs::write(&ready_path, &main_script)
         .with_context(|| format!("Failed to create ready file at {}", ready_path.display()))?;
 
-    FileExt::unlock(&lock_file)
-        .context("Failed to release extraction lock")?;
+    FileExt::unlock(&lock_file).context("Failed to release extraction lock")?;
 
     run_app(&app_dir, &main_script, &args[1..])?;
 
@@ -118,7 +124,10 @@ fn get_node_executable_path(app_dir: &Path) -> PathBuf {
     }
 }
 
-fn extract_application(app_dir: &Path) -> Result<()> {
+fn extract_application(payload: &Payload, app_dir: &Path) -> Result<()> {
+    let executable = payload.map_executable()?;
+    let zip_data = payload.bytes(&executable)?;
+
     // Remove existing directory if it exists to ensure clean extraction
     if app_dir.exists() {
         fs::remove_dir_all(app_dir).context("Failed to remove existing app directory")?;
@@ -131,7 +140,7 @@ fn extract_application(app_dir: &Path) -> Result<()> {
     // re-parse every entry per thread, which is the difference between 110k and 1.7M entry
     // parses on a large project.
     let archive =
-        ZipArchive::new(Cursor::new(ZIP_DATA)).context("Failed to open embedded zip archive")?;
+        ZipArchive::new(Cursor::new(zip_data)).context("Failed to open embedded zip archive")?;
     let len = archive.len();
 
     // Resolve every entry's destination path up front (metadata only), so the write pass can
@@ -236,9 +245,9 @@ fn extract_application(app_dir: &Path) -> Result<()> {
                         std::io::copy(&mut entry, &mut writer).with_context(|| {
                             format!("Failed to write file to {}", path.display())
                         })?;
-                        writer.flush().with_context(|| {
-                            format!("Failed to flush file {}", path.display())
-                        })?;
+                        writer
+                            .flush()
+                            .with_context(|| format!("Failed to flush file {}", path.display()))?;
                     }
 
                     #[cfg(unix)]

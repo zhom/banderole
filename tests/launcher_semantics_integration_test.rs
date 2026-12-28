@@ -266,3 +266,96 @@ async fn test_node_stops_when_launcher_is_killed() -> Result<(), Box<dyn std::er
 
     Ok(())
 }
+
+/// Bundling must need no other program: no Rust toolchain, no linker, no Node.js.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn test_bundling_needs_no_toolchain() -> Result<(), Box<dyn std::error::Error>> {
+    let temp_dir = TempDir::new()?;
+    let app = write_probe_project(temp_dir.path())?;
+    let exe = temp_dir
+        .path()
+        .join(format!("probe{}", std::env::consts::EXE_SUFFIX));
+
+    let bundle = std::process::Command::new(BundlerTestHelper::get_bundler_path()?)
+        .arg("bundle")
+        .arg(&app)
+        .arg("--output")
+        .arg(&exe)
+        .env("PATH", "")
+        .output()?;
+    assert!(
+        bundle.status.success(),
+        "bundling failed with an empty PATH: {}",
+        String::from_utf8_lossy(&bundle.stderr)
+    );
+
+    let out = BundlerTestHelper::run_executable(&exe, &[], &[])?;
+    assert!(String::from_utf8_lossy(&out.stdout).contains("probe ok"));
+    Ok(())
+}
+
+/// A code signature goes to the end of the file, behind the payload. The launcher must still
+/// find the payload then.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn test_executable_runs_after_signing() -> Result<(), Box<dyn std::error::Error>> {
+    let temp_dir = TempDir::new()?;
+    let app = write_probe_project(temp_dir.path())?;
+    let exe = BundlerTestHelper::bundle_project(&app, temp_dir.path(), Some("probe"))?;
+
+    if cfg!(target_os = "macos") {
+        let codesign = |args: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
+            let out = std::process::Command::new("/usr/bin/codesign")
+                .args(args)
+                .arg(&exe)
+                .output()?;
+            assert!(
+                out.status.success(),
+                "codesign {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(())
+        };
+        codesign(&["--verify", "--strict"])?;
+        codesign(&["--force", "--sign", "-", "--options", "runtime"])?;
+        codesign(&["--verify", "--strict"])?;
+    } else {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&exe)?
+            .write_all(&[0x5a; 4096])?;
+    }
+
+    let out = BundlerTestHelper::run_executable(&exe, &[], &[])?;
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("probe ok"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
+/// `strip` and an interrupted download both remove the end of the file.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn test_cut_off_executable_says_so() -> Result<(), Box<dyn std::error::Error>> {
+    let temp_dir = TempDir::new()?;
+    let app = write_probe_project(temp_dir.path())?;
+    let exe = BundlerTestHelper::bundle_project(&app, temp_dir.path(), Some("probe"))?;
+
+    let file = fs::OpenOptions::new().write(true).open(&exe)?;
+    file.set_len(file.metadata()?.len() - 1)?;
+    drop(file);
+
+    let out = BundlerTestHelper::run_executable(&exe, &[], &[])?;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("This executable is incomplete"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
