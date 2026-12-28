@@ -109,8 +109,14 @@ jobs:
       - name: Install banderole locally
         run: cargo install --path .
 
-      - name: Test banderole installation
-        run: banderole --version
+      - name: Bundle and run an app
+        shell: bash
+        run: |
+          mkdir -p smoke/app
+          echo '{"name":"smoke","version":"1.0.0","main":"index.js"}' > smoke/app/package.json
+          echo 'console.log("bundled")' > smoke/app/index.js
+          banderole bundle smoke/app --output smoke/smoke.exe
+          ./smoke/smoke.exe | grep bundled
 
   security:
     name: Security Scan

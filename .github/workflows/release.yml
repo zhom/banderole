@@ -41,15 +41,18 @@ jobs:
     name: Build and Package (${{ matrix.name }})
     needs: version
     runs-on: ${{ matrix.os }}
+    # Linux builds in an image with glibc 2.28, the oldest one that Node.js runs on.
+    container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The oldest runner, because its glibc is the oldest one that the binary accepts.
-          - os: ubuntu-22.04
+          - os: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64
             target: x86_64-unknown-linux-gnu
             name: Linux x64
-          - os: ubuntu-22.04-arm
+          - os: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
             target: aarch64-unknown-linux-gnu
             name: Linux ARM64
           - os: macos-15-intel
@@ -64,6 +67,11 @@ jobs:
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
             name: Windows ARM64
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout repository
@@ -77,54 +85,39 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}-release
-
-      - name: Show versions
-        run: |
-          rustc -Vv
-          cargo -V
-
       - name: Build (release)
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Prepare artifacts directory
-        run: mkdir -p artifacts
-
-      - name: Package (Unix)
-        if: ${{ runner.os != 'Windows' }}
-        shell: bash
+      # The archive has the launcher too. banderole looks for it in its own directory.
+      - name: Package
         run: |
-          BIN_NAME=banderole
-          TARGET_DIR=target/${{ matrix.target }}/release
-          ARCHIVE_NAME=${BIN_NAME}-${{ matrix.target }}.tar.gz
-          tar -C "${TARGET_DIR}" -czf "artifacts/${ARCHIVE_NAME}" "${BIN_NAME}"
-          # Include LICENSE and README alongside the binary in a second tarball
-          mkdir -p pkg && cp LICENSE README.md "${TARGET_DIR}/${BIN_NAME}" pkg/ 2>/dev/null || true
-          tar -czf "artifacts/${BIN_NAME}-${{ matrix.target }}-with-docs.tar.gz" -C pkg . || true
+          mkdir -p artifacts package
+          cp LICENSE package/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/${{ matrix.target }}/release/banderole{,-launcher}.exe package/
+            (cd package && 7z a -tzip ../artifacts/banderole-${{ matrix.target }}.zip .)
+          else
+            cp target/${{ matrix.target }}/release/banderole{,-launcher} package/
+            tar -C package -czf artifacts/banderole-${{ matrix.target }}.tar.gz .
+          fi
 
-      - name: Package (Windows)
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
+      - name: Bundle and run an app without a toolchain
         run: |
-          $ErrorActionPreference = 'Stop'
-          $BinName = 'banderole.exe'
-          $TargetDir = "target/${{ matrix.target }}/release"
-          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-          $Archive = "artifacts/banderole-${{ matrix.target }}.zip"
-          Compress-Archive -Path "$TargetDir/$BinName" -DestinationPath $Archive -Force
-          if ((Test-Path 'LICENSE') -and (Test-Path 'README.md')) {
-            $DocsArchive = "artifacts/banderole-${{ matrix.target }}-with-docs.zip"
-            Compress-Archive -Path "$TargetDir/$BinName","LICENSE","README.md" -DestinationPath $DocsArchive -Force
-          }
+          mkdir -p smoke/app
+          echo '{"name":"smoke","version":"1.0.0","main":"index.js"}' > smoke/app/package.json
+          echo 'console.log("bundled", process.argv[2])' > smoke/app/index.js
+          PATH='' ./package/banderole bundle smoke/app --output smoke/smoke.exe
+          for launch in first second; do
+            ./smoke/smoke.exe "$launch" | tee output.txt
+            grep -q "bundled $launch" output.txt
+          done
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: banderole-${{ matrix.target }}
           path: artifacts/*
+          if-no-files-found: error
 
   release:
     name: Create GitHub Release
@@ -137,17 +130,19 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          merge-multiple: true
 
       - name: Create Release and Upload Assets
         uses: softprops/action-gh-release@v3
         with:
-          files: artifacts/**/*
+          files: artifacts/*
           tag_name: ${{ env.TAG }}
           fail_on_unmatched_files: true
           generate_release_notes: true
 
-  # crates.io trusts this workflow file (trusted publishing), so there is no token to keep.
-  publish:
+  # crates.io and npm trust this workflow file (trusted publishing), so there is no token to
+  # keep. Both jobs can run again: they skip a version that is published.
+  crates:
     name: Publish to crates.io
     needs: release
     runs-on: ubuntu-latest
@@ -160,16 +155,66 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
+      - name: Check if the version is published
+        id: published
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' -A "$GITHUB_REPOSITORY release" \
+            "https://crates.io/api/v1/crates/banderole/${TAG#v}")
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain
+        if: steps.published.outputs.status != '200'
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: stable
 
       - name: Get a crates.io token
+        if: steps.published.outputs.status != '200'
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
 
       - name: Publish crate
+        if: steps.published.outputs.status != '200'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
+
+  npm:
+    name: Publish to npm
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Build the packages
+        run: node npm/build.mjs "${TAG#v}" artifacts packages
+
+      # banderole-cli goes last, because it depends on the others.
+      - name: Publish
+        run: |
+          for package in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64 banderole-cli; do
+            name=$(jq -r .name "packages/$package/package.json")
+            if npm view "$name@${TAG#v}" version >/dev/null 2>&1; then
+              echo "$name is published"
+              continue
+            fi
+            npm publish "./packages/$package" --access public
+          done
