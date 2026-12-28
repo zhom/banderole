@@ -10,17 +10,34 @@ env:
   CARGO_INCREMENTAL: 0
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  version:
+    name: Version matches the tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Compare the tag with Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Cargo.toml has $version, the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+
   build:
     name: Build and Package (${{ matrix.name }})
+    needs: version
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # The oldest runner, because its glibc is the oldest one that the binary accepts.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             name: Linux x64
           - os: ubuntu-22.04-arm
@@ -101,8 +118,9 @@ jobs:
   release:
     name: Create GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v8
@@ -113,14 +131,17 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: artifacts/**/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
 
+  # crates.io trusts this workflow file (trusted publishing), so there is no token to keep.
   publish:
     name: Publish to crates.io
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -130,13 +151,11 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Get a crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
 
       - name: Publish crate
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          cargo publish --locked
-
-
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
