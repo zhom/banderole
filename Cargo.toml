@@ -5,7 +5,7 @@ homepage = "https://github.com/zhom/banderole"
 repository = "https://github.com/zhom/banderole"
 license = "MIT"
 authors = ["zhom <contact@donutbrowser.com>"]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 rust-version = "1.93.1"
 
@@ -26,7 +26,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.152"
 uuid = { version = "1.28", features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate", "zstd"] }
-directories = "6"
 anyhow = "1.0.104"
 walkdir = "2.5"
 futures-util = "0.3.34"
@@ -42,6 +41,7 @@ sevenz-rust2 = "0.24"
 lzma-rs = "0.3"
 
 [dev-dependencies]
+directories = "6"
 serial_test = "4"
 
 [[test]]
