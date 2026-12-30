@@ -207,6 +207,28 @@ jobs:
       - name: Build the packages
         run: node npm/build.mjs "${TAG#v}" artifacts packages
 
+      - name: Bundle and run an app with the packages
+        run: |
+          mkdir -p smoke/app smoke/tool
+          echo '{"name":"smoke","bin":"start.js"}' > smoke/app/package.json
+          echo 'console.log("bundled", process.argv[2])' > smoke/app/start.js
+          cd smoke/tool
+          npm init --yes >/dev/null
+          npm install --install-links --no-audit --no-fund ../../packages/linux-x64
+          npm install --install-links --no-audit --no-fund --omit=optional ../../packages/banderole-cli
+          npx banderole --version | grep -F "${TAG#v}"
+          cat > bundle.mjs <<'EOF'
+          import { bundle } from "banderole-cli";
+          const { output } = await bundle({ project: "../app", output: "../smoke" });
+          console.log(output);
+          await bundle({ project: "../nothing" }).then(
+            () => process.exit(1),
+            (error) => console.log("expected:", error.message),
+          );
+          EOF
+          executable=$(node bundle.mjs | tee /dev/stderr | head -1)
+          "$executable" npm | grep "bundled npm"
+
       # npm shows a new version some minutes after the upload. banderole-cli goes last, when the
       # platform packages are visible, so that nobody installs it without an executable.
       - name: Publish

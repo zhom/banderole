@@ -66,17 +66,33 @@ for (const [platform, target] of Object.entries(TARGETS)) {
 
 const main = join(output, "banderole-cli");
 mkdirSync(main, { recursive: true });
-for (const file of ["banderole.js", "README.md"]) {
+const scripts = ["banderole.js", "executable.js", "index.js", "index.d.ts"];
+for (const file of [...scripts, "README.md"]) {
   copyFileSync(join(source, file), join(main, file));
 }
 copyFileSync(license, join(main, "LICENSE"));
 writePackage(main, {
   name: "banderole-cli",
-  description: "Make one executable from a Node.js project. No Rust toolchain or compiler needed.",
+  description:
+    "Makes one executable from a Node.js project, with its dependencies and Node.js, for Linux, macOS and Windows",
   ...common,
-  keywords: ["nodejs", "single-executable", "bundler", "pkg", "nexe", "sea", "cli"],
+  bugs: "https://github.com/zhom/banderole/issues",
+  keywords: [
+    "nodejs",
+    "single-executable",
+    "standalone",
+    "binary",
+    "bundler",
+    "packager",
+    "pkg",
+    "nexe",
+    "sea",
+    "cli",
+  ],
   bin: { banderole: "banderole.js" },
-  files: ["banderole.js"],
+  main: "index.js",
+  types: "index.d.ts",
+  files: scripts,
   engines: { node: ">=18" },
   optionalDependencies: Object.fromEntries(
     Object.keys(TARGETS).map((platform) => [`@zhom/banderole-${platform}`, version]),
