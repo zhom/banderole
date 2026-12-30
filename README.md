@@ -6,17 +6,21 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-111417)](https://github.com/zhom/banderole/blob/main/LICENSE)
 <a href="https://gitdebt.com/zhom/banderole?ref=readme"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.gitdebt.com/api/repos/zhom/banderole/badge.svg?signal=active&theme=dark"><img alt="zhom/banderole on gitdebt" src="https://api.gitdebt.com/api/repos/zhom/banderole/badge.svg?signal=active&theme=light"></picture></a>
 
-Banderole makes one executable from a Node.js project, on Linux, macOS and Windows (x64 and arm64).
+Banderole makes one executable from a Node.js project. It contains the app, its installed dependencies and Node.js, so the people who run it do not need Node.js.
 
 ```sh
-npx banderole-cli bundle /path/to/project
+npx banderole-cli bundle .
 ```
 
-The executable contains your app, all its dependencies and a portable Node binary, so the people who run it do not need Node.js. On the first launch it unpacks to a cache directory, and later launches start from there.
+## Key facts
 
-Projects with dynamic imports and non-JavaScript files work without patches, unlike with [Node.js SEA](https://nodejs.org/api/single-executable-applications.html) or [pkg](https://github.com/yao-pkg/pkg). Banderole ships a stock Node binary and your real dependency tree, not a patched runtime and a virtual filesystem.
+- What it is: a command-line tool that makes one executable from a Node.js project.
+- Price: free and open source (MIT). There is no account and no paid plan.
+- Start: `npx banderole-cli bundle .` in the project.
+- Platforms: Linux, macOS and Windows, on x64 and arm64. The executable runs on the system you bundle on.
+- Main difference: it packs a stock Node.js binary and the installed `node_modules`. Dynamic imports, native modules and data files work, and there is no asset list to keep.
 
-## Installation
+## Install
 
 You need no Rust toolchain, compiler or linker to bundle a project.
 
@@ -34,37 +38,90 @@ cargo binstall banderole
 cargo install banderole
 ```
 
-You can also download an archive from the [releases](https://github.com/zhom/banderole/releases). It contains `banderole` and `banderole-launcher`. Keep the two files in the same directory, because each bundle starts with a copy of the launcher.
+The [releases](https://github.com/zhom/banderole/releases) have an archive for each system with `banderole` and `banderole-launcher`. Keep the two files in the same directory, because each bundle starts with a copy of the launcher.
 
 On Linux, banderole and the executables it makes need glibc 2.28 or later, the same as Node.js.
 
-## Usage
+## Use
+
+Install the dependencies and build the project first. Then bundle it:
 
 ```sh
-# Bundle a project using the project name
-banderole bundle /path/to/project
-
-# Bundle with custom output path
-banderole bundle /path/to/project --output /path/to/output/executable
-
-# Bundle with custom name
-banderole bundle /path/to/project --name my-app
-
-# Bundle with both custom output and name
-banderole bundle /path/to/project --output /path/to/my-app --name my-app
+banderole bundle . --output out/my-app
+./out/my-app
 ```
 
-The executable runs on the operating system and architecture that you bundle on.
+The app starts from "main" in package.json, then "bin", then `index.js`. Choose another file with `--entry`, for example in a NestJS project:
 
-On macOS it gets an ad hoc signature. To distribute it, sign it again with your own identity. On Windows, sign it with `signtool` as you sign other programs.
+```sh
+npm run build
+banderole bundle . --entry dist/main.js --output out/api
+```
 
-## Features
+By default the app starts in the directory with its own unpacked files, so a server finds `./public`. A command that reads files of its user must start in the directory of the user:
 
-- [x] Linux, macOS and Windows, on x64 and arm64
-- [x] The Node.js version from `.nvmrc` or `.node-version`
-- [x] TypeScript projects, with automatic detection of the compiled output directory
-- [x] Workspaces (only pnpm workspaces tested)
-- [ ] Only the executable has permissions to read and execute bundled files
+```sh
+banderole bundle . --keep-cwd --output out/my-command
+./out/my-command ./notes.txt
+```
+
+Scripts can read the result as JSON, or call the npm package:
+
+```sh
+banderole bundle . --output out/my-app --json
+```
+
+```js
+import { bundle } from "banderole-cli";
+
+const { output, bytes, warnings } = await bundle({ project: ".", output: "out/my-app" });
+```
+
+The Node.js version comes from `.nvmrc` or `.node-version`. If the start file is in `dist`, `build`, `lib`, `out` or the `outDir` of tsconfig.json, only that directory and the dependencies are packed. If not, the whole project directory is.
+
+On macOS the executable gets an ad hoc signature. To distribute it, sign it again with your own identity. On Windows, sign it with `signtool` as you sign other programs.
+
+## For coding agents
+
+`banderole instructions` prints a guide with the commands, the JSON output, what goes into the executable and how to fix each error. No command asks a question. To give an agent the skill that points to it:
+
+```sh
+npx skills add zhom/banderole
+```
+
+## FAQ
+
+### How is it different from pkg?
+
+[pkg](https://github.com/yao-pkg/pkg) finds the files that the code reads by static analysis and serves them from a virtual filesystem. A path that the code builds at run time must be in its `assets` list. Banderole packs the whole app directory and the installed dependencies as normal files. pkg can bundle for other systems, and Banderole cannot.
+
+### How is it different from Node.js SEA?
+
+A [single executable application](https://nodejs.org/api/single-executable-applications.html) of Node.js embeds one script and the assets that you list in a configuration file. Most projects need a bundler first. Banderole takes the project as it is.
+
+### Do native modules work?
+
+Yes. Bundle with the same major version of Node.js that you installed the dependencies with. Put it in `.nvmrc`.
+
+### Can I bundle for another system?
+
+No. Run Banderole on each system and architecture, for example in a CI matrix.
+
+### Does it hide my source code?
+
+No. The files are packed and compressed, not encrypted. Each person who has the executable can read them.
+
+### Where does the app unpack?
+
+To `~/.cache/banderole` on Linux, `~/Library/Caches/banderole` on macOS and `%LOCALAPPDATA%\banderole` on Windows, on the first launch. Later launches start from there. Each new bundle unpacks to its own directory.
+
+### Does it work with TypeScript, ES modules and workspaces?
+
+Yes. Build a TypeScript project before you bundle it. ES modules run as they do with `node`. In an npm, yarn or pnpm workspace, bundle the package that has the app, not the root.
+
+### Which files stay out?
+
+"devDependencies", `.git`, and executables that Banderole made. A `.env` file in the packed directory goes in, and Banderole prints a warning about it.
 
 ## Performance
 
@@ -95,23 +152,25 @@ The first launch takes longer with a larger dependency tree. Later launches do n
 
 In the 100 MB row, the app loads express, lodash and dayjs, and Node needs the extra time to resolve them. The other rows are generated trees that the app does not load, and they compress better than real ones.
 
-## Repository
+## Star History
 
 <a href="https://gitdebt.com/zhom/banderole?ref=readme">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="https://api.gitdebt.com/api/repos/zhom/banderole/chart.svg?theme=light&ground=1" />
     <source media="(prefers-color-scheme: dark)" srcset="https://api.gitdebt.com/api/repos/zhom/banderole/chart.svg?theme=dark&animate=1" />
-    <img alt="zhom/banderole star history" src="https://api.gitdebt.com/api/repos/zhom/banderole/chart.svg?theme=light&animate=1" />
+    <img alt="Cumulative GitHub stars for zhom/banderole over time" src="https://api.gitdebt.com/api/repos/zhom/banderole/chart.svg?theme=light&animate=1" />
   </picture>
 </a>
 
+## Contributors
+
 <a href="https://gitdebt.com/zhom/banderole?ref=readme">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="https://api.gitdebt.com/api/repos/zhom/banderole/stats/heatmap.svg?theme=light&ground=1" />
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.gitdebt.com/api/repos/zhom/banderole/stats/heatmap.svg?theme=dark&animate=1" />
-    <img alt="zhom/banderole commit skyline" src="https://api.gitdebt.com/api/repos/zhom/banderole/stats/heatmap.svg?theme=light&animate=1" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.gitdebt.com/api/repos/zhom/banderole/stats/contributors.svg?theme=dark&animate=1" />
+    <img alt="Everyone who has landed commits in zhom/banderole, ranked by commit count" src="https://api.gitdebt.com/api/repos/zhom/banderole/stats/contributors.svg?theme=light&animate=1" />
   </picture>
 </a>
+
+To contribute, read [CONTRIBUTING.md](https://github.com/zhom/banderole/blob/main/CONTRIBUTING.md).
 
 ## License
 

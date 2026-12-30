@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -89,6 +89,36 @@ fn fill_slot(launcher: &mut [u8], payload_len: usize) -> Result<()> {
     slot[slot::PAYLOAD_LEN].copy_from_slice(&(payload_len as u64).to_le_bytes());
     slot[slot::BUILD_ID].copy_from_slice(Uuid::new_v4().to_string().as_bytes());
     Ok(())
+}
+
+/// If the file is an executable that `create` made.
+pub fn is_bundle(path: &Path) -> bool {
+    // The slot is in the launcher, and the launcher is at the start of the file.
+    const LAUNCHER_LIMIT: u64 = 4 * 1024 * 1024;
+    // Each bundle carries Node.js, so a small file is not one.
+    const SMALLEST_BUNDLE: u64 = 8 * 1024 * 1024;
+
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let len = file.metadata().map_or(0, |metadata| metadata.len());
+    let mut start = Vec::new();
+    if len < SMALLEST_BUNDLE || file.take(LAUNCHER_LIMIT).read_to_end(&mut start).is_err() {
+        return false;
+    }
+    start
+        .windows(slot::SLOT_LEN)
+        .filter(|bytes| bytes.starts_with(&slot::MARKER))
+        .any(|slot| {
+            let number = |range: std::ops::Range<usize>| {
+                slot[range].try_into().map_or(0, u64::from_le_bytes)
+            };
+            let offset = number(slot::PAYLOAD_OFFSET);
+            offset > 0
+                && offset
+                    .checked_add(number(slot::PAYLOAD_LEN))
+                    .is_some_and(|end| end <= len)
+        })
 }
 
 #[cfg(test)]

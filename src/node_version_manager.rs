@@ -1,3 +1,4 @@
+use crate::http;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -11,6 +12,9 @@ static VERSION_CACHE: LazyLock<Mutex<VersionCache>> =
 pub struct NodeVersion {
     pub version: String,
     pub date: String,
+    /// The code name of a long-term support release, and `false` for each other release.
+    #[serde(default)]
+    pub lts: serde_json::Value,
 }
 
 #[derive(Debug, Clone)]
@@ -121,27 +125,32 @@ impl Ord for ParsedVersion {
 
 impl Eq for ParsedVersion {}
 
-pub struct NodeVersionManager {
-    client: reqwest::Client,
-}
+pub struct NodeVersionManager;
 
 impl NodeVersionManager {
-    pub fn new() -> Self {
-        Self {
-            client: reqwest::Client::new(),
-        }
-    }
-
-    /// Resolve a version specification like "23", "23.5", "v22.1.0" to a complete version
+    /// Resolve a version specification like "23", "23.5", "v22.1.0" or "lts/krypton"
+    /// to a complete version
     pub async fn resolve_version(
         &self,
         version_spec: &str,
         ignore_cached_versions: bool,
     ) -> Result<String> {
         let versions = self.fetch_versions(ignore_cached_versions).await?;
-        let parsed_spec = self.parse_version_spec(version_spec)?;
-
-        let matching_versions = self.find_matching_versions(&versions, &parsed_spec);
+        let matching_versions = match version_spec.trim().to_lowercase().as_str() {
+            "node" | "latest" | "current" | "stable" => versions.iter().collect(),
+            "lts" | "lts/*" => versions.iter().filter(|v| v.lts.is_string()).collect(),
+            spec => match spec.strip_prefix("lts/") {
+                Some(name) => versions
+                    .iter()
+                    .filter(|v| {
+                        v.lts
+                            .as_str()
+                            .is_some_and(|lts| lts.eq_ignore_ascii_case(name))
+                    })
+                    .collect(),
+                None => self.find_matching_versions(&versions, &self.parse_version_spec(spec)?),
+            },
+        };
 
         if matching_versions.is_empty() {
             anyhow::bail!("No Node.js version found matching '{}'", version_spec);
@@ -164,8 +173,7 @@ impl NodeVersionManager {
         }
 
         let url = "https://nodejs.org/dist/index.json";
-        let response = self
-            .client
+        let response = http::client()?
             .get(url)
             .timeout(Duration::from_secs(30))
             .send()
@@ -280,7 +288,7 @@ mod tests {
 
     #[test]
     fn test_parse_version_spec() {
-        let resolver = NodeVersionManager::new();
+        let resolver = NodeVersionManager;
 
         assert_eq!(
             resolver.parse_version_spec("23").unwrap(),
@@ -329,12 +337,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_version_resolution() {
-        let resolver = NodeVersionManager::new();
+        let resolver = NodeVersionManager;
 
         // This test requires internet connection
-        if let Ok(version) = resolver.resolve_version("18", false).await {
-            assert!(version.starts_with("18."));
-            println!("Resolved '18' to: {version}");
+        for (spec, prefix) in [("18", "18."), ("lts/iron", "20."), ("lts/*", "")] {
+            if let Ok(version) = resolver.resolve_version(spec, false).await {
+                assert!(version.starts_with(prefix), "{spec} gave {version}");
+            }
         }
     }
 }

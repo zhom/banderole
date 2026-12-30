@@ -1,12 +1,14 @@
 //! The program at the start of each bundle. It extracts the payload that the bundler put behind
 //! it to a cache directory, one time for each bundle, and starts Node.js there.
 
+mod launch;
 mod payload;
 mod slot;
 
 use anyhow::{Context, Result};
 use directories::BaseDirs;
 use fs4::FileExt;
+use launch::{Launch, StartDirectory, LAUNCH_FILE};
 use payload::Payload;
 use std::collections::BTreeSet;
 use std::env;
@@ -17,8 +19,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zip::ZipArchive;
 
-/// Name of the marker file written after a successful extraction. Its contents are the
-/// resolved main script path, so the warm path never has to parse package.json.
+/// Name of the marker file written after a successful extraction. It is a copy of the launch
+/// file, so the warm path reads one file only.
 const READY_FILE: &str = ".ready";
 
 /// Entries at or below this size are decompressed into a reusable buffer and written with a
@@ -50,11 +52,8 @@ fn main() -> Result<()> {
     // Warm path: a single read of the ready marker gives us everything we need. If anything
     // about the cache is stale or damaged, `run_app` returns and we fall through to a full
     // re-extraction below, so we do not need to stat the payload up front.
-    if let Ok(main_script) = fs::read_to_string(app_dir.join(READY_FILE)) {
-        let main_script = main_script.trim();
-        if !main_script.is_empty() {
-            run_app(&app_dir, main_script, &args[1..])?;
-        }
+    if let Ok(launch) = read_launch(&app_dir.join(READY_FILE)) {
+        run_app(&app_dir, &launch, &args[1..])?;
     }
 
     // Cold path: extract under an exclusive lock so concurrent launches cooperate.
@@ -74,32 +73,29 @@ fn main() -> Result<()> {
     // is close-on-exec), and if the cache turns out to be unusable we still own the right to
     // re-extract below.
     let ready_path = app_dir.join(READY_FILE);
-    if let Ok(main_script) = fs::read_to_string(&ready_path) {
-        let main_script = main_script.trim().to_string();
-        if !main_script.is_empty() {
-            // Without exec() the launcher waits for Node, so it must release the lock first.
-            // Otherwise every other launch would block until this app exits.
-            #[cfg(windows)]
-            FileExt::unlock(&lock_file).context("Failed to release extraction lock")?;
-            run_app(&app_dir, &main_script, &args[1..])?;
-            #[cfg(windows)]
-            FileExt::lock(&lock_file).context("Failed to acquire extraction lock")?;
-        }
+    if let Ok(launch) = read_launch(&ready_path) {
+        // Without exec() the launcher waits for Node, so it must release the lock first.
+        // Otherwise every other launch would block until this app exits.
+        #[cfg(windows)]
+        FileExt::unlock(&lock_file).context("Failed to release extraction lock")?;
+        run_app(&app_dir, &launch, &args[1..])?;
+        #[cfg(windows)]
+        FileExt::lock(&lock_file).context("Failed to acquire extraction lock")?;
     }
 
     extract_application(&payload, &app_dir)
         .with_context(|| format!("Failed to extract application to {}", app_dir.display()))?;
 
-    let main_script = find_main_script(&app_dir.join("app"))?;
+    let launch_path = app_dir.join(LAUNCH_FILE);
+    let launch = read_launch(&launch_path)?;
 
-    // The ready marker doubles as the cache of the resolved main script. Write it last so a
-    // partially extracted directory is never mistaken for a usable one.
-    fs::write(&ready_path, &main_script)
+    // Last, so a partially extracted directory is never mistaken for a usable one.
+    fs::copy(&launch_path, &ready_path)
         .with_context(|| format!("Failed to create ready file at {}", ready_path.display()))?;
 
     FileExt::unlock(&lock_file).context("Failed to release extraction lock")?;
 
-    run_app(&app_dir, &main_script, &args[1..])?;
+    run_app(&app_dir, &launch, &args[1..])?;
 
     // `run_app` only returns when it could not start Node at all.
     Err(anyhow::anyhow!(
@@ -315,7 +311,7 @@ fn safe_join(root: &Path, name: &str) -> Option<PathBuf> {
 
 /// Start the bundled Node.js app. On Unix this *replaces* the current process, so it only
 /// returns if Node could not be started at all.
-fn run_app(app_dir: &Path, main_script: &str, args: &[std::ffi::OsString]) -> Result<()> {
+fn run_app(app_dir: &Path, launch: &Launch, args: &[std::ffi::OsString]) -> Result<()> {
     let app_path = app_dir.join("app");
     let node_executable = get_node_executable_path(app_dir);
 
@@ -328,12 +324,23 @@ fn run_app(app_dir: &Path, main_script: &str, args: &[std::ffi::OsString]) -> Re
         }
     };
 
-    if env::set_current_dir(&app_path).is_err() {
-        return Ok(());
-    }
-
     let mut command = Command::new(&node_executable);
-    command.arg(main_script).args(args);
+    match launch.directory {
+        StartDirectory::App => {
+            if env::set_current_dir(&app_path).is_err() {
+                return Ok(());
+            }
+            command.arg(&launch.main);
+        }
+        StartDirectory::Caller => {
+            let main = app_path.join(&launch.main);
+            if !main.is_file() {
+                return Ok(());
+            }
+            command.arg(main);
+        }
+    }
+    command.args(args);
 
     // Persist V8's compiled bytecode next to the extracted app so it survives between runs.
     // This is what closes the gap with bundlers that ship precompiled bytecode: without it
@@ -455,18 +462,7 @@ mod windows_supervisor {
     }
 }
 
-fn find_main_script(app_path: &Path) -> Result<String> {
-    let package_json_path = app_path.join("package.json");
-
-    if let Ok(content) = fs::read_to_string(&package_json_path) {
-        if let Ok(package_json) = serde_json::from_str::<serde_json::Value>(&content) {
-            if let Some(main) = package_json["main"].as_str() {
-                if !main.trim().is_empty() {
-                    return Ok(main.to_string());
-                }
-            }
-        }
-    }
-
-    Ok("index.js".to_string())
+fn read_launch(path: &Path) -> Result<Launch> {
+    let content = fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    serde_json::from_slice(&content).with_context(|| format!("Failed to parse {}", path.display()))
 }
