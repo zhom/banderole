@@ -221,6 +221,7 @@ const COMMAND_WITH_DATA: [(&str, &str); 5] = [
         "dist/cli.js",
         "import { readFileSync } from 'node:fs';
          const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+         process.title = 'notes';
          console.log(JSON.parse(read('../package.json')).version, read('../templates/a.txt'));",
     ),
     ("templates/a.txt", "template"),
@@ -238,6 +239,8 @@ fn a_directory_beside_the_build_is_named_and_can_be_included() {
     let warning = alone["warnings"][0].as_str().unwrap();
     assert!(warning.contains("--include templates"), "{warning}");
 
+    // An executable of an earlier run, with a name that is in the code.
+    assert!(sandbox.command(&[]).status().unwrap().success());
     let whole = sandbox.bundle(&["--include", "templates"]);
     assert_eq!(whole["warnings"].as_array().unwrap().len(), 0);
     assert_eq!(stdout(&whole, sandbox.0.path(), &[]), "2.1.0 template");

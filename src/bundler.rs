@@ -286,7 +286,11 @@ fn named_but_left_out(project: &Project, items: &[Item]) -> Result<Vec<String>> 
     ];
     let mut names = Vec::new();
     for entry in fs::read_dir(&project.root).context("Failed to read the project")? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+        let entry = entry?;
+        if executable::is_bundle(&entry.path()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
         let prefix = format!("app/{name}");
         let is_packed = items.iter().any(|item| {
             item.name()
