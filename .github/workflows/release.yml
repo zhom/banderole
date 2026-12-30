@@ -132,6 +132,10 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Write the checksums
+        working-directory: artifacts
+        run: sha256sum -- * > SHA256SUMS
+
       - name: Create Release and Upload Assets
         uses: softprops/action-gh-release@v3
         with:
@@ -246,3 +250,52 @@ jobs:
             until visible "@zhom/banderole-$platform"; do sleep 10; done
           done
           publish banderole-cli
+
+  taps:
+    name: Update Homebrew and Scoop
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # The branch of the workflow, not the tag: a tag can be older than the script.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          path: source
+
+      - name: Checkout the Homebrew tap
+        uses: actions/checkout@v7
+        with:
+          repository: zhom/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
+          path: tap
+
+      - name: Checkout the Scoop bucket
+        uses: actions/checkout@v7
+        with:
+          repository: zhom/scoop-bucket
+          ssh-key: ${{ secrets.SCOOP_BUCKET_KEY }}
+          path: bucket
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: archives
+          merge-multiple: true
+
+      - name: Write the formula and the manifest
+        run: node source/packaging/taps.mjs "${TAG#v}" archives tap bucket
+
+      - name: Push
+        run: |
+          for repository in tap bucket; do
+            cd "$GITHUB_WORKSPACE/$repository"
+            git add --all
+            if ! git diff --cached --quiet; then
+              git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit --message "feat: banderole ${TAG#v}"
+              git push
+            fi
+          done
