@@ -1,0 +1,31 @@
+name: agreement
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: agreement-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  agreement:
+    name: contributor agreement
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the agreement in the pull request description
+        run: |
+          if ! jq -e '
+            .pull_request |
+            .user.login == "dependabot[bot]" or
+            ((.body // "") | split("\n") | any(
+              rtrimstr("\r") | ascii_downcase ==
+              "- [x] i agree to the [banderole contributor license agreement](https://github.com/zhom/banderole/blob/main/contributor_license_agreement.md)."
+            ))
+          ' "$GITHUB_EVENT_PATH" >/dev/null; then
+            echo "::error::Read the agreement in CONTRIBUTOR_LICENSE_AGREEMENT.md. If you agree, tick the box in the pull request description. Restore the line from .github/PULL_REQUEST_TEMPLATE.md if it is missing."
+            exit 1
+          fi
