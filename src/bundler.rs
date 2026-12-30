@@ -11,6 +11,7 @@ use console::{style, Emoji};
 use indicatif::{DecimalBytes, HumanDuration, MultiProgress, ProgressBar, ProgressStyle};
 use log::{debug, info};
 use serde::Serialize;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -26,6 +27,8 @@ pub struct Options {
     pub name: Option<String>,
     /// The file that starts the app, relative to the project.
     pub entry: Option<PathBuf>,
+    /// Files and directories to pack besides the build directory, relative to the project.
+    pub include: Vec<PathBuf>,
     pub start_directory: StartDirectory,
     pub compress: bool,
     pub ignore_cached_versions: bool,
@@ -67,7 +70,12 @@ pub async fn bundle(options: Options, multi: &MultiProgress) -> Result<Bundle> {
     );
     say(format!("Node.js v{node_version}"));
 
-    let output = resolve_output_path(options.output, &project.name, options.name.as_deref())?;
+    let output = resolve_output_path(
+        options.output,
+        // The scope of a package would become a directory.
+        project.name.rsplit('/').next().unwrap_or(&project.name),
+        options.name.as_deref(),
+    )?;
     let output = std::path::absolute(output).context("Failed to resolve the output path")?;
 
     say(step(1, Emoji("🔧", ""), "Preparing environment..."));
@@ -90,6 +98,7 @@ pub async fn bundle(options: Options, multi: &MultiProgress) -> Result<Bundle> {
         &project,
         &app,
         &output,
+        &options.include,
         options.start_directory,
         &mut warnings,
     )?;
@@ -141,6 +150,7 @@ fn payload_items(
     project: &Project,
     app: &App,
     output: &Path,
+    include: &[PathBuf],
     start_directory: StartDirectory,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Item>> {
@@ -153,36 +163,40 @@ fn payload_items(
         name: LAUNCH_FILE.to_string(),
     }];
 
-    items.extend(archive::list_directory(
-        &app.directory,
-        "app",
-        |path, entry| {
-            // The packages come from the resolver. An executable of an earlier run would make
-            // each new one larger.
-            path != Path::new("node_modules")
-                && path != Path::new(".git")
-                && !(entry.file_type().is_file()
-                    && (entry.path() == output || executable::is_bundle(entry.path())))
-        },
-    )?);
-    let has = |name: &str| {
-        items
-            .iter()
-            .any(|item| matches!(item, Item::File { name: found, .. } if found == name))
-    };
-    let has_manifest = has("app/package.json");
-    if has("app/.env") {
+    // The files keep their places, so that `../package.json` in `dist/cli.js` works.
+    let mut sources = vec![app.directory.clone()];
+    if app.directory != project.root {
+        sources.push(project.root.join("package.json"));
+        sources.extend(include.iter().map(|path| project.root.join(path)));
+    }
+    let mut packed = HashSet::new();
+    for source in &sources {
+        for item in project_items(project, source, output)? {
+            if packed.insert(item.name().to_string()) {
+                items.push(item);
+            }
+        }
+    }
+    if packed.iter().any(|name| name.ends_with("/.env")) {
         warnings.push(
             "The .env file of the project is in the executable. Each person who has the \
              executable can read it."
                 .to_string(),
         );
     }
-    if !has_manifest {
-        items.push(Item::Text {
-            content: project.manifest_for(app)?,
-            name: "app/package.json".to_string(),
-        });
+    let left_out = named_but_left_out(project, &items)?;
+    if !left_out.is_empty() {
+        warnings.push(format!(
+            "Not in the executable, but the code in {} names it: {}. If the app reads it, bundle \
+             again with {}.",
+            project.relative(&app.directory).unwrap_or_default(),
+            left_out.join(", "),
+            left_out
+                .iter()
+                .map(|name| format!("--include {name}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
 
     let dependencies = dependencies::resolve(&project.root, &project.manifest)?;
@@ -217,6 +231,103 @@ fn payload_items(
         )?);
     }
     Ok(items)
+}
+
+/// The files of one source in the project, at the same place below `app`.
+fn project_items(project: &Project, source: &Path, output: &Path) -> Result<Vec<Item>> {
+    let relative = project.relative(source).with_context(|| {
+        format!(
+            "{} is outside of the project {}",
+            source.display(),
+            project.root.display()
+        )
+    })?;
+    let name = if relative.is_empty() {
+        "app".to_string()
+    } else {
+        format!("app/{relative}")
+    };
+    if source.is_file() {
+        return Ok(vec![Item::File {
+            source: source.to_path_buf(),
+            name,
+        }]);
+    }
+    anyhow::ensure!(
+        source.is_dir(),
+        "{} does not exist. The paths of --include are relative to the project.",
+        source.display()
+    );
+    let is_root = source == project.root;
+    archive::list_directory(source, &name, |path, entry| {
+        // The packages come from the resolver. An executable of an earlier run would make each
+        // new one larger.
+        !(is_root && (path == Path::new("node_modules") || path == Path::new(".git")))
+            && !(entry.file_type().is_file()
+                && (entry.path() == output || executable::is_bundle(entry.path())))
+    })
+}
+
+/// Files and directories at the top of the project that the packed code names in a path, and
+/// that are not packed.
+fn named_but_left_out(project: &Project, items: &[Item]) -> Result<Vec<String>> {
+    // Names that are in most projects, and that an app does not read at run time.
+    const USUAL: [&str; 10] = [
+        "src",
+        "test",
+        "tests",
+        "docs",
+        "scripts",
+        "coverage",
+        "examples",
+        "types",
+        "node_modules",
+        "package-lock.json",
+    ];
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&project.root).context("Failed to read the project")? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        let prefix = format!("app/{name}");
+        let is_packed = items.iter().any(|item| {
+            item.name()
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        if !is_packed && !name.starts_with('.') && !USUAL.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+
+    let mut found = BTreeSet::new();
+    for item in items {
+        let Item::File { source, name } = item else {
+            continue;
+        };
+        if names.is_empty()
+            || ![".js", ".mjs", ".cjs"]
+                .iter()
+                .any(|end| name.ends_with(end))
+        {
+            continue;
+        }
+        let code =
+            fs::read(source).with_context(|| format!("Failed to read {}", source.display()))?;
+        let code = String::from_utf8_lossy(&code);
+        found.extend(names.iter().filter(|name| names_path(&code, name)).cloned());
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// If `name` is a part of a path in a string, as in `"../views/a.html"` or `join(dir, "views")`.
+fn names_path(code: &str, name: &str) -> bool {
+    const QUOTES: [char; 3] = ['"', '\'', '`'];
+    code.match_indices(name).any(|(start, _)| {
+        let before = code[..start].chars().next_back();
+        let after = code[start + name.len()..].chars().next();
+        let starts = before.is_some_and(|c| c == '/' || QUOTES.contains(&c));
+        let ends = after.is_some_and(|c| c == '/' || QUOTES.contains(&c));
+        starts && ends
+    })
 }
 
 async fn node_version(project: &Path, ignore_cached_versions: bool) -> Result<String> {
@@ -373,4 +484,23 @@ fn resolve_output_path(
     }
 
     Ok(output_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_path_finds_parts_of_paths_only() {
+        for code in [
+            "new URL(`../templates/${name}.hbs`, import.meta.url)",
+            "join(__dirname, '..', 'templates')",
+            r#"readdirSync("./templates")"#,
+        ] {
+            assert!(names_path(code, "templates"), "{code}");
+        }
+        for code in ["const templates = 1", "'mail-templates'", "'my templates'"] {
+            assert!(!names_path(code, "templates"), "{code}");
+        }
+    }
 }

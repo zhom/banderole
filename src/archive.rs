@@ -38,6 +38,14 @@ pub enum Item {
     Text { content: String, name: String },
 }
 
+impl Item {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Directory(name) | Self::File { name, .. } | Self::Text { name, .. } => name,
+        }
+    }
+}
+
 /// List a directory below `destination`. `keep` gets each path relative to `source`, and a
 /// directory that it refuses is not read.
 ///

@@ -36,7 +36,7 @@ fn the_guide_for_agents_names_each_option() {
     };
     assert!(run(&["--help"]).contains("For agents"));
     let guide = run(&["instructions"]);
-    for option in ["--output", "--entry", "--keep-cwd", "--json"] {
+    for option in ["--output", "--entry", "--include", "--keep-cwd", "--json"] {
         assert!(guide.contains(option), "{option} is not in the guide");
         assert!(run(&["bundle", "--help"]).contains(option));
     }

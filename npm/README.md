@@ -12,7 +12,7 @@ npx banderole-cli bundle .
 - Price: free and open source (MIT). There is no account and no paid plan.
 - Start: `npx banderole-cli bundle .` in the project.
 - Platforms: Linux, macOS and Windows, on x64 and arm64. The executable runs on the system you bundle on.
-- Main difference: it packs a stock Node.js binary and the installed `node_modules`. Dynamic imports, native modules and data files work, and there is no asset list to keep.
+- Main difference: it packs a stock Node.js binary, the files of the app and the installed `node_modules` as they are. Dynamic imports and native modules work without configuration.
 
 ## Install
 
@@ -35,7 +35,7 @@ const { output, bytes, nodeVersion, warnings } = await bundle({
 });
 ```
 
-`bundle` throws an error with the reason when it fails. The options are `project`, `output`, `name`, `entry`, `keepCwd` and `cwd`, and the types are in the package.
+`bundle` throws an error with the reason when it fails. The options are `project`, `output`, `name`, `entry`, `include`, `keepCwd` and `cwd`, and the types are in the package.
 
 ## For coding agents
 

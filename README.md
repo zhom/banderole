@@ -18,7 +18,7 @@ npx banderole-cli bundle .
 - Price: free and open source (MIT). There is no account and no paid plan.
 - Start: `npx banderole-cli bundle .` in the project.
 - Platforms: Linux, macOS and Windows, on x64 and arm64. The executable runs on the system you bundle on.
-- Main difference: it packs a stock Node.js binary and the installed `node_modules`. Dynamic imports, native modules and data files work, and there is no asset list to keep.
+- Main difference: it packs a stock Node.js binary, the files of the app and the installed `node_modules` as they are. Dynamic imports and native modules work without configuration.
 
 ## Install
 
@@ -58,6 +58,13 @@ banderole bundle . --output out/my-app
 ./out/my-app
 ```
 
+A command-line tool that reads or writes files of its user needs `--keep-cwd`. It then starts in the directory of the user. Without the option, the app starts in the directory with its own files, so a server finds `./public`.
+
+```sh
+banderole bundle . --keep-cwd --output out/my-command
+./out/my-command ./notes.txt
+```
+
 The app starts from "main" in package.json, then "bin", then `index.js`. Choose another file with `--entry`, for example in a NestJS project:
 
 ```sh
@@ -65,11 +72,10 @@ npm run build
 banderole bundle . --entry dist/main.js --output out/api
 ```
 
-By default the app starts in the directory with its own unpacked files, so a server finds `./public`. A command that reads files of its user must start in the directory of the user:
+If the start file is in `dist`, `build`, `lib`, `out` or the `outDir` of tsconfig.json, only that directory, package.json and the dependencies are packed. Add other files and directories with `--include`. Banderole prints a warning when the code names one that is not packed.
 
 ```sh
-banderole bundle . --keep-cwd --output out/my-command
-./out/my-command ./notes.txt
+banderole bundle . --include templates --output out/my-app
 ```
 
 Scripts can read the result as JSON, or call the npm package:
@@ -84,9 +90,24 @@ import { bundle } from "banderole-cli";
 const { output, bytes, warnings } = await bundle({ project: ".", output: "out/my-app" });
 ```
 
-The Node.js version comes from `.nvmrc` or `.node-version`. If the start file is in `dist`, `build`, `lib`, `out` or the `outDir` of tsconfig.json, only that directory and the dependencies are packed. If not, the whole project directory is.
+The Node.js version comes from `.nvmrc` or `.node-version`.
 
-On macOS the executable gets an ad hoc signature. To distribute it, sign it again with your own identity. On Windows, sign it with `signtool` as you sign other programs.
+### Sign it
+
+On macOS the executable has an ad hoc signature. It runs on your computer, but macOS blocks it after a download in a browser until you sign and notarize it with your own identity. On Windows, SmartScreen can warn about an executable without a signature. Sign it with `signtool`.
+
+## Frameworks
+
+These packages make the executable at the end of the build, without the source files of the project:
+
+| Framework | Package | How |
+| --- | --- | --- |
+| Next.js | [`banderole-next`](https://www.npmjs.com/package/banderole-next) | `next build && banderole-next` |
+| Astro | [`astro-banderole`](https://www.npmjs.com/package/astro-banderole) | `integrations: [banderole()]` |
+| Nuxt | [`nuxt-banderole`](https://www.npmjs.com/package/nuxt-banderole) | `modules: ["nuxt-banderole"]` |
+| SvelteKit | [`svelte-adapter-banderole`](https://www.npmjs.com/package/svelte-adapter-banderole) | `adapter: banderole()` |
+
+Express, Fastify, NestJS and command-line tools need no package.
 
 ## Release for all systems
 
@@ -101,9 +122,11 @@ permissions:
 jobs:
   executables:
     uses: zhom/banderole-action/.github/workflows/release.yml@v1
+    with:
+      keep-cwd: true # for a command-line tool that reads files of its user
 ```
 
-The options are in [banderole-action](https://github.com/zhom/banderole-action).
+The other options are in [banderole-action](https://github.com/zhom/banderole-action).
 
 ## For coding agents
 
@@ -117,11 +140,11 @@ npx skills add zhom/banderole
 
 ### How is it different from pkg?
 
-[pkg](https://github.com/yao-pkg/pkg) finds the files that the code reads by static analysis and serves them from a virtual filesystem. A path that the code builds at run time must be in its `assets` list. Banderole packs the whole app directory and the installed dependencies as normal files. pkg can bundle for other systems, and Banderole cannot.
+[pkg](https://github.com/yao-pkg/pkg) finds the files that the code reads by static analysis and serves them from a virtual filesystem. A path that the code builds at run time must be in its `assets` list. Banderole packs whole directories and the installed dependencies as normal files. pkg can bundle for other systems, and Banderole cannot.
 
 ### How is it different from Node.js SEA?
 
-A [single executable application](https://nodejs.org/api/single-executable-applications.html) of Node.js embeds one script and the assets that you list in a configuration file. Most projects need a bundler first. Banderole takes the project as it is.
+A [single executable application](https://nodejs.org/api/single-executable-applications.html) of Node.js embeds one script and the assets that you list in a configuration file. Most projects need a bundler first. Banderole needs none: it packs the files and `node_modules`.
 
 ### Do native modules work?
 
@@ -145,7 +168,7 @@ Yes. Build a TypeScript project before you bundle it. ES modules run as they do 
 
 ### Which files stay out?
 
-"devDependencies", `.git`, and executables that Banderole made. A `.env` file in the packed directory goes in, and Banderole prints a warning about it.
+"devDependencies", `.git`, and executables that Banderole made. If the start file is in a build directory such as `dist`, everything outside of it too, except for package.json and what you name with `--include`. A `.env` file in a packed directory goes in, and Banderole prints a warning about it.
 
 ## Performance
 
@@ -162,19 +185,7 @@ pkg embeds the Node binary without compression, and its `--compress` option does
 
 The first launch is slower, because it unpacks the app: 123 ms for the trivial app and 192 ms for the app with dependencies.
 
-### Large projects
-
-The first launch takes longer with a larger dependency tree. Later launches do not, because the launcher reads one small file and then starts Node.
-
-| `node_modules` | files | bundle time | first launch | later launches |
-|---|---|---|---|---|
-| none | 0 | 3.3 s | 123 ms | 16.8 ms |
-| 14 MB | 5,500 | 3.0 s | 141 ms | 16.6 ms |
-| 100 MB (real npm tree) | 14,926 | 3.5 s | 220 ms | 54.2 ms |
-| 142 MB | 27,500 | 3.8 s | 211 ms | 16.5 ms |
-| 755 MB | 110,000 | 7.5 s | 637 ms | 17.1 ms |
-
-In the 100 MB row, the app loads express, lodash and dayjs, and Node needs the extra time to resolve them. The other rows are generated trees that the app does not load, and they compress better than real ones.
+A larger `node_modules` makes only the first launch slower: 637 ms with 110,000 files. The table is in [docs/benchmarks.md](https://github.com/zhom/banderole/blob/main/docs/benchmarks.md).
 
 ## Star History
 

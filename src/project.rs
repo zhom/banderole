@@ -19,7 +19,7 @@ pub struct Project {
 #[derive(Debug, PartialEq)]
 pub struct App {
     pub directory: PathBuf,
-    /// The start file, relative to `directory`, with `/` as the separator.
+    /// The start file, relative to the project, with `/` as the separator.
     pub main: String,
 }
 
@@ -62,8 +62,7 @@ impl Project {
 
         if let Some(file) = resolve_start_file(&self.root.join(&start)) {
             anyhow::ensure!(
-                file.starts_with(&self.root)
-                    && !file.components().any(|part| part == Component::ParentDir),
+                self.relative(&file).is_some(),
                 "The start file {} is outside of the project {}",
                 file.display(),
                 self.root.display()
@@ -78,13 +77,13 @@ impl Project {
                 .chain(build_directories)
                 .find(|directory| file.starts_with(directory))
                 .unwrap_or_else(|| self.root.clone());
-            return App::new(directory, &file);
+            return Ok(self.app(directory, &file));
         }
 
         // `"main": "index.js"` can mean the compiled `dist/index.js`.
         for directory in build_directories {
             if let Some(file) = resolve_start_file(&directory.join(&start)) {
-                return App::new(directory, &file);
+                return Ok(self.app(directory, &file));
             }
         }
 
@@ -96,11 +95,23 @@ impl Project {
         )
     }
 
-    /// package.json for an app that is a directory of the project, with its own "main".
-    pub fn manifest_for(&self, app: &App) -> Result<String> {
-        let mut manifest = self.manifest.clone();
-        manifest["main"] = Value::String(app.main.clone());
-        serde_json::to_string_pretty(&manifest).context("Failed to write package.json")
+    /// A path in the project as it is in the archive, or `None` for a path outside of it.
+    pub fn relative(&self, path: &Path) -> Option<String> {
+        let parts = path.strip_prefix(&self.root).ok()?.components();
+        let names: Option<Vec<_>> = parts
+            .map(|part| match part {
+                Component::Normal(name) => Some(name.to_string_lossy()),
+                _ => None,
+            })
+            .collect();
+        Some(names?.join("/"))
+    }
+
+    fn app(&self, directory: PathBuf, file: &Path) -> App {
+        App {
+            main: self.relative(file).unwrap_or_default(),
+            directory,
+        }
     }
 
     fn declared_start_file(&self) -> (PathBuf, &'static str) {
@@ -148,19 +159,6 @@ impl Project {
                 }),
         );
         directories
-    }
-}
-
-impl App {
-    fn new(directory: PathBuf, file: &Path) -> Result<Self> {
-        let main = file
-            .strip_prefix(&directory)
-            .context("The start file is outside of the bundled directory")?
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        Ok(Self { directory, main })
     }
 }
 
@@ -281,13 +279,13 @@ mod tests {
     #[test]
     fn main_selects_the_build_directory() {
         let found = located(r#"{"main":"./dist/index.js"}"#, &["dist/index.js"], None);
-        assert_eq!(found.unwrap(), at("dist", "index.js"));
+        assert_eq!(found.unwrap(), at("dist", "dist/index.js"));
     }
 
     #[test]
     fn main_can_name_the_compiled_file() {
         let found = located(r#"{"main":"index.js"}"#, &["dist/index.js"], None);
-        assert_eq!(found.unwrap(), at("dist", "index.js"));
+        assert_eq!(found.unwrap(), at("dist", "dist/index.js"));
     }
 
     #[test]
@@ -310,7 +308,7 @@ mod tests {
     fn entry_replaces_main_and_needs_no_extension() {
         let files = ["index.js", "dist/main.js"];
         let found = located(r#"{"main":"index.js"}"#, &files, Some("dist/main"));
-        assert_eq!(found.unwrap(), at("dist", "main.js"));
+        assert_eq!(found.unwrap(), at("dist", "dist/main.js"));
     }
 
     #[test]

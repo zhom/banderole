@@ -3,11 +3,12 @@
 const { spawn } = require("node:child_process");
 const { executable } = require("./executable.js");
 
-exports.bundle = async ({ project = ".", output, name, entry, keepCwd, cwd } = {}) => {
+exports.bundle = async ({ project = ".", output, name, entry, include = [], keepCwd, cwd } = {}) => {
   const args = ["bundle", project, "--json"];
   if (output) args.push("--output", output);
   if (name) args.push("--name", name);
   if (entry) args.push("--entry", entry);
+  for (const path of include) args.push("--include", path);
   if (keepCwd) args.push("--keep-cwd");
 
   const child = spawn(executable(), args, { cwd, stdio: ["ignore", "pipe", "pipe"] });

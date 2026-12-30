@@ -211,3 +211,66 @@ fn an_executable_in_the_project_stays_out_of_the_next_one() {
         "index.js,package.json"
     );
 }
+
+const COMMAND_WITH_DATA: [(&str, &str); 5] = [
+    (
+        "package.json",
+        r#"{"name":"@acme/notes","version":"2.1.0","type":"module","bin":"dist/cli.js"}"#,
+    ),
+    (
+        "dist/cli.js",
+        "import { readFileSync } from 'node:fs';
+         const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+         console.log(JSON.parse(read('../package.json')).version, read('../templates/a.txt'));",
+    ),
+    ("templates/a.txt", "template"),
+    ("src/cli.ts", ""),
+    ("notes.md", ""),
+];
+
+#[test]
+#[serial]
+fn a_directory_beside_the_build_is_named_and_can_be_included() {
+    let sandbox = Sandbox::new(&COMMAND_WITH_DATA);
+    let alone = sandbox.bundle(&[]);
+    assert_eq!(alone["entry"], "dist/cli.js");
+    assert_eq!(alone["warnings"].as_array().unwrap().len(), 1);
+    let warning = alone["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("--include templates"), "{warning}");
+
+    let whole = sandbox.bundle(&["--include", "templates"]);
+    assert_eq!(whole["warnings"].as_array().unwrap().len(), 0);
+    assert_eq!(stdout(&whole, sandbox.0.path(), &[]), "2.1.0 template");
+}
+
+#[test]
+#[serial]
+fn an_included_path_must_be_in_the_project() {
+    let sandbox = Sandbox::new(&COMMAND_WITH_DATA);
+    for (path, reason) in [
+        ("gone", "does not exist"),
+        ("../out", "outside of the project"),
+    ] {
+        let output = sandbox.command(&["--include", path]).output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            text(&output.stderr).contains(reason),
+            "{}",
+            text(&output.stderr)
+        );
+    }
+}
+
+#[test]
+#[serial]
+fn the_default_name_has_no_scope() {
+    let sandbox = Sandbox::new(&COMMAND_WITH_DATA);
+    let output = sandbox.command(&["--json"]).output().unwrap();
+    let bundle: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let path = Path::new(bundle["output"].as_str().unwrap());
+    assert_eq!(path.file_stem().unwrap(), "notes");
+    assert_eq!(
+        path.parent().unwrap().canonicalize().unwrap(),
+        sandbox.project().canonicalize().unwrap()
+    );
+}
