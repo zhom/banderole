@@ -31,6 +31,13 @@ npx banderole-cli bundle .
 # Install the `banderole` command from npm
 npm install --global banderole-cli
 
+# macOS and Linux, with Homebrew
+brew install zhom/tap/banderole
+
+# Windows, with Scoop
+scoop bucket add banderole https://github.com/zhom/scoop-bucket
+scoop install banderole
+
 # Install a prebuilt binary with cargo-binstall
 cargo binstall banderole
 
@@ -81,6 +88,23 @@ The Node.js version comes from `.nvmrc` or `.node-version`. If the start file is
 
 On macOS the executable gets an ad hoc signature. To distribute it, sign it again with your own identity. On Windows, sign it with `signtool` as you sign other programs.
 
+## Release for all systems
+
+This GitHub workflow bundles the project on Linux, macOS and Windows (x64 and arm64) for each version tag, and adds the six archives to the GitHub release:
+
+```yaml
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  executables:
+    uses: zhom/banderole-action/.github/workflows/release.yml@v1
+```
+
+The options are in [banderole-action](https://github.com/zhom/banderole-action).
+
 ## For coding agents
 
 `banderole instructions` prints a guide with the commands, the JSON output, what goes into the executable and how to fix each error. No command asks a question. To give an agent the skill that points to it:
@@ -105,7 +129,7 @@ Yes. Bundle with the same major version of Node.js that you installed the depend
 
 ### Can I bundle for another system?
 
-No. Run Banderole on each system and architecture, for example in a CI matrix.
+No. Banderole runs on the system that it bundles for. The [GitHub Action](https://github.com/zhom/banderole-action) runs it on all six.
 
 ### Does it hide my source code?
 
